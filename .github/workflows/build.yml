@@ -1,4 +1,5 @@
-name: Build Strawberry Mod Manager APK
+
+name: Strawberry Mod Manager - APK Builder
 
 on:
   workflow_dispatch:
@@ -17,41 +18,100 @@ jobs:
     timeout-minutes: 45
 
     steps:
+      # 1. Download repository
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
+      # 2. Install Java 17
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
+      # 3. Install Android SDK
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4.0.4
 
-      - name: Grant Gradle permission
+      # 4. Find Android project automatically
+      - name: Locate Gradle project
+        id: locate
+        shell: bash
         run: |
-          if [ -f gradlew ]; then
-            chmod +x gradlew
-          fi
+          set -euo pipefail
 
-      - name: Build Debug APK
-        run: |
-          if [ -f gradlew ]; then
-            ./gradlew --no-daemon assembleDebug
-          else
-            echo "ERROR: Gradle wrapper not found!"
+          WRAPPER=$(find . -type f -name gradlew \
+            -not -path './.git/*' -print -quit)
+
+          if [ -z "$WRAPPER" ]; then
+            echo "::error::Gradle wrapper not found."
+            echo "Make sure you uploaded the extracted Android project."
+            find . -maxdepth 4 -type f | sort | head -200
             exit 1
           fi
 
-      - name: Find APK
-        run: |
-          find . -type f -name "*.apk" -print
+          PROJECT_DIR=$(dirname "$WRAPPER")
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+          if [ ! -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "::error::Gradle wrapper JAR is missing."
+            exit 1
+          fi
+
+          if [ ! -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties" ]; then
+            echo "::error::Gradle wrapper properties are missing."
+            exit 1
+          fi
+
+          chmod +x "$WRAPPER"
+
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+          echo "Found Android project: $PROJECT_DIR"
+
+      # 5. Build application
+      - name: Build Debug APK
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ./gradlew \
+            --no-daemon \
+            --stacktrace \
+            --console=plain \
+            assembleDebug
+
+      # 6. Verify generated APK
+      - name: Verify APK
+        shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          set -euo pipefail
+
+          echo "Searching for APK files..."
+
+          find "$PROJECT_DIR" -type f \
+            -path '*/build/outputs/apk/*/*.apk' \
+            -print
+
+          if ! find "$PROJECT_DIR" -type f \
+            -path '*/build/outputs/apk/*/*.apk' \
+            -print -quit | grep -q .; then
+            echo "::error::No APK was generated."
+            exit 1
+          fi
+
+          echo "APK successfully generated!"
+
+      # 7. Upload APK for download
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: Strawberry-Mod-Manager-APK
-          path: '**/build/outputs/apk/debug/*.apk'
+          path: '**/build/outputs/apk/**/*.apk'
           if-no-files-found: error
           retention-days: 14
